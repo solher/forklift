@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"text/template"
 )
 
@@ -33,7 +34,7 @@ func AbsFile(path string) string {
 	if err != nil {
 		panic(err)
 	}
-	return processIncludes(file, path)
+	return processIncludes(file, []string{filepath.Clean(path)})
 }
 
 // AbsTemplate reads the file located at the given absolute path and parses it.
@@ -77,7 +78,7 @@ func Add(path string, base64File string) {
 // LoadAllTemplates expands the includes of all files and adds them to the template set.
 func LoadAllTemplates() {
 	for path, content := range files {
-		template.Must(templates.New(path).Parse(processIncludes(content, path)))
+		template.Must(templates.New(path).Parse(processIncludes(content, []string{filepath.Clean(path)})))
 	}
 }
 
@@ -97,24 +98,32 @@ func absFromCaller(path string) string {
 var includeRegex = regexp.MustCompile(`{{\s*include\s*"([^"]+)"\s*}}`)
 
 // processIncludes replaces all {{include "path"}} directives with the content of the referenced files,
-// recursively. Relative paths resolve against the directory of the file holding the directive.
-func processIncludes(content, basePath string) string {
+// recursively. includeChain lists the files being expanded, the last one holding content; relative paths
+// resolve against its directory. It panics on an include cycle.
+func processIncludes(content string, includeChain []string) string {
+	basePath := includeChain[len(includeChain)-1]
 	return includeRegex.ReplaceAllStringFunc(content, func(match string) string {
 		submatches := includeRegex.FindStringSubmatch(match)
 		if len(submatches) < 2 {
 			return match
 		}
 
-		includePath := submatches[1]
+		includePath := filepath.Clean(submatches[1])
 		if !filepath.IsAbs(includePath) {
 			includePath = filepath.Join(filepath.Dir(basePath), includePath)
+		}
+
+		for _, p := range includeChain {
+			if p == includePath {
+				panic(fmt.Errorf("forklift: include cycle: %s -> %s", strings.Join(includeChain, " -> "), includePath))
+			}
 		}
 
 		included, err := rawFile(includePath)
 		if err != nil {
 			panic(fmt.Errorf("forklift: %s includes %s: %w", basePath, includePath, err))
 		}
-		return processIncludes(included, includePath)
+		return processIncludes(included, append(includeChain[:len(includeChain):len(includeChain)], includePath))
 	})
 }
 

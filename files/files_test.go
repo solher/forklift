@@ -103,3 +103,34 @@ func TestLoadAllTemplates_ExpandsNestedIncludes(t *testing.T) {
 		t.Errorf("AbsTemplate() = %q, want %q", got, want)
 	}
 }
+
+func TestAbsFile_PanicsOnIncludeCycle(t *testing.T) {
+	resetPackageState(t)
+	dir := writeFixtures(t, map[string]string{
+		"a.sql": `{{include "b.sql"}}`,
+		"b.sql": `{{include "a.sql"}}`,
+	})
+
+	defer func() {
+		msg := fmt.Sprint(recover())
+		a, b := filepath.Join(dir, "a.sql"), filepath.Join(dir, "b.sql")
+		if want := "include cycle: " + a + " -> " + b + " -> " + a; !strings.Contains(msg, want) {
+			t.Errorf("panic = %q, want it to contain %q", msg, want)
+		}
+	}()
+	AbsFile(filepath.Join(dir, "a.sql"))
+}
+
+func TestAbsFile_ExpandsSharedIncludeInEachBranch(t *testing.T) {
+	resetPackageState(t)
+	dir := writeFixtures(t, map[string]string{
+		"a.sql": `{{include "b.sql"}} {{include "c.sql"}}`,
+		"b.sql": `B {{include "d.sql"}}`,
+		"c.sql": `C {{include "d.sql"}}`,
+		"d.sql": `D`,
+	})
+
+	if got, want := AbsFile(filepath.Join(dir, "a.sql")), "B D C D"; got != want {
+		t.Errorf("AbsFile() = %q, want %q", got, want)
+	}
+}
