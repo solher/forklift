@@ -16,7 +16,7 @@ import (
 var files = map[string]string{}
 var templates = template.New("root")
 
-// File reads the given file located relatively to the caller.
+// File reads the given file located relatively to the caller and expands its includes.
 func File(path string) string {
 	return AbsFile(absFromCaller(path))
 }
@@ -26,16 +26,14 @@ func Template(path string, data interface{}) string {
 	return AbsTemplate(absFromCaller(path), data)
 }
 
-// AbsFile reads the file located at the given absolute path.
+// AbsFile reads the file located at the given absolute path and expands its {{include}} directives
+// recursively. It panics if the file or one of its includes is missing.
 func AbsFile(path string) string {
-	if file, ok := files[path]; ok {
-		return file
-	}
-	file, err := os.ReadFile(path)
+	file, err := rawFile(path)
 	if err != nil {
 		panic(err)
 	}
-	return string(file)
+	return processIncludes(file, path)
 }
 
 // AbsTemplate reads the file located at the given absolute path and parses it.
@@ -45,15 +43,7 @@ func AbsTemplate(path string, data interface{}) string {
 	// Try to use existing template.
 	tmpl := templates.Lookup(path)
 	if tmpl == nil {
-		// If not found, try to read from disk.
-		content, err := os.ReadFile(path)
-		if err != nil {
-			panic(err)
-		}
-
-		// Process includes and parse the template.
-		processedContent := processIncludes(string(content), path)
-		tmpl = template.Must(template.New(path).Parse(processedContent))
+		tmpl = template.Must(template.New(path).Parse(AbsFile(path)))
 	}
 
 	if err := tmpl.Execute(output, data); err != nil {
@@ -84,23 +74,11 @@ func Add(path string, base64File string) {
 	files[path] = clearFile
 }
 
-// LoadAllTemplates processes all files and adds them to the template set.
+// LoadAllTemplates expands the includes of all files and adds them to the template set.
 func LoadAllTemplates() {
-	processedFiles := map[string]string{}
-
 	for path, content := range files {
-		// Process includes.
-		processedContent := processIncludes(content, path)
-
-		// Store the processed file.
-		processedFiles[path] = processedContent
-
-		// Add to template set.
-		template.Must(templates.New(path).Parse(processedContent))
+		template.Must(templates.New(path).Parse(processIncludes(content, path)))
 	}
-
-	// Replace the original files with the processed ones.
-	files = processedFiles
 }
 
 func absFromCaller(path string) string {
@@ -118,7 +96,8 @@ func absFromCaller(path string) string {
 // includeRegex is the regex to find {{include "path"}} patterns.
 var includeRegex = regexp.MustCompile(`{{\s*include\s*"([^"]+)"\s*}}`)
 
-// processIncludes replaces all {{include "path"}} directives with the content of the referenced files.
+// processIncludes replaces all {{include "path"}} directives with the content of the referenced files,
+// recursively. Relative paths resolve against the directory of the file holding the directive.
 func processIncludes(content, basePath string) string {
 	return includeRegex.ReplaceAllStringFunc(content, func(match string) string {
 		submatches := includeRegex.FindStringSubmatch(match)
@@ -131,6 +110,19 @@ func processIncludes(content, basePath string) string {
 			includePath = filepath.Join(filepath.Dir(basePath), includePath)
 		}
 
-		return AbsFile(includePath)
+		included, err := rawFile(includePath)
+		if err != nil {
+			panic(fmt.Errorf("forklift: %s includes %s: %w", basePath, includePath, err))
+		}
+		return processIncludes(included, includePath)
 	})
+}
+
+// rawFile reads a file from the embedded map or the disk, without expanding its includes.
+func rawFile(path string) (string, error) {
+	if file, ok := files[path]; ok {
+		return file, nil
+	}
+	file, err := os.ReadFile(path)
+	return string(file), err
 }
